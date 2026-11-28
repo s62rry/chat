@@ -6618,16 +6618,50 @@
     const win = doc.defaultView || window;
     const splitTop = str => { const out = []; let d = 0, cur = ''; for (const ch of str) { if (ch === '(') d++; if (ch === ')') d--; if (ch === ',' && !d) { out.push(cur.trim()); cur = ''; } else cur += ch; } if (cur.trim()) out.push(cur.trim()); return out; };
     const CLEAR = /rgba\(\s*0,\s*0,\s*0,\s*0\s*\)/;
-    // 작은 무늬로 반복되는 radial-gradient(점무늬)는 html2canvas 가 판처럼 칠하므로 저장본에서는 뺀다
+    // 작은 무늬로 반복되는 radial-gradient(점무늬)는 html2canvas 가 판처럼 칠한다 →
+    // 같은 모양의 점을 캔버스로 그린 그림 조각(PNG)으로 바꿔 끼운다.
     const tiledDots = c => c && c.backgroundImage && c.backgroundImage.indexOf('radial-gradient') !== -1 && /^\s*[\d.]+px/.test(c.backgroundSize || '') && parseFloat(c.backgroundSize) < 40;
+    const dotTile = c => {
+      const sz = (c.backgroundSize || '').match(/[\d.]+/g);
+      if (!sz) return null;
+      const W = parseFloat(sz[0]), H = parseFloat(sz[1] || sz[0]), K = 4;
+      const cv = document.createElement('canvas');
+      cv.width = Math.max(1, Math.round(W * K)); cv.height = Math.max(1, Math.round(H * K));
+      const g = cv.getContext('2d');
+      const layers = splitTop(c.backgroundImage);
+      for (const layer of layers) {
+        const m = layer.match(/^radial-gradient\((.*)\)$/);
+        if (!m) return null;
+        const args = splitTop(m[1]);
+        let cx = W / 2, cy = H / 2;
+        if (!/rgba?\(|#/.test(args[0])) {
+          const at = args.shift().match(/at\s+([\d.]+)(%|px)\s+([\d.]+)(%|px)/);
+          if (at) { cx = at[2] === '%' ? W * at[1] / 100 : +at[1]; cy = at[4] === '%' ? H * at[3] / 100 : +at[3]; }
+        }
+        const stops = args.map(x => { const col = (x.match(/rgba?\([^)]*\)/) || [])[0]; const r = (x.replace(/rgba?\([^)]*\)/, '').match(/[\d.]+px/) || [])[0]; return [col, r ? parseFloat(r) : null]; });
+        if (!stops[0] || !stops[0][0] || stops[0][1] == null) return null;
+        const r2 = stops[1] && stops[1][1] != null ? stops[1][1] : stops[0][1];
+        g.fillStyle = stops[0][0];
+        g.beginPath(); g.arc(cx * K, cy * K, ((stops[0][1] + r2) / 2) * K, 0, Math.PI * 2); g.fill();
+      }
+      return 'url("' + cv.toDataURL('image/png') + '")';
+    };
     const st = doc.createElement('style');
-    st.textContent = '.h2c-nb::before{background-image:none!important;box-shadow:none!important}.h2c-na::after{background-image:none!important;box-shadow:none!important}';
     doc.head.appendChild(st);
+    let pseudoN = 0;
+    const pseudoFix = (el, pc, which) => {
+      if (!tiledDots(pc)) return;
+      const url = dotTile(pc);
+      const cls = 'h2c-p' + (pseudoN++);
+      el.classList.add(cls);
+      st.textContent += '.' + cls + '::' + which + '{background-image:' + (url || 'none') + '!important;box-shadow:none!important}';
+    };
     [root].concat(Array.from(root.querySelectorAll('*'))).forEach((el, i) => {
       const cs = win.getComputedStyle(el);
-      if (i && tiledDots(cs)) el.style.backgroundImage = 'none';
-      if (tiledDots(win.getComputedStyle(el, '::before'))) el.classList.add('h2c-nb');
-      if (tiledDots(win.getComputedStyle(el, '::after'))) el.classList.add('h2c-na');
+      let tiled = false;
+      if (i && tiledDots(cs)) { el.style.backgroundImage = dotTile(cs) || 'none'; tiled = true; }
+      pseudoFix(el, win.getComputedStyle(el, '::before'), 'before');
+      pseudoFix(el, win.getComputedStyle(el, '::after'), 'after');
       const sh = cs.boxShadow;
       if (i && sh && sh !== 'none') {
         const keep = splitTop(sh).filter(part => {
@@ -6637,7 +6671,7 @@
         el.style.boxShadow = keep.length ? keep.join(', ') : 'none';
       }
       const bi = cs.backgroundImage;
-      if (bi && bi.indexOf('gradient') !== -1 && CLEAR.test(bi)) {
+      if (!tiled && bi && bi.indexOf('gradient') !== -1 && CLEAR.test(bi)) {
         const cols = bi.match(/rgba?\([^)]*\)/g) || [];
         const solid = cols.map(c => !CLEAR.test(c));
         let k = -1;
@@ -6650,6 +6684,17 @@
           return m ? 'rgba(' + m[0] + ', ' + m[1] + ', ' + m[2] + ', 0)' : c;
         });
       }
+    });
+    // 절대배치된 SVG 는 html2canvas 가 자리·크기를 잘못 잡는다 → 같은 자리의 div 로 감싸고 SVG 는 꽉 채운다
+    Array.from(root.querySelectorAll('svg')).forEach(svg => {
+      const cs = win.getComputedStyle(svg);
+      if (cs.position !== 'absolute') return;
+      const box = doc.createElement('div');
+      ['position', 'top', 'left', 'right', 'bottom', 'width', 'height', 'opacity', 'transform', 'zIndex'].forEach(k => { box.style[k] = cs[k]; });
+      box.style.pointerEvents = 'none';
+      svg.parentNode.insertBefore(box, svg);
+      box.appendChild(svg);
+      svg.style.cssText = 'position:static;display:block;width:100%;height:100%;opacity:1;transform:none;';
     });
   }
   function applyDecor() {
