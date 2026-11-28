@@ -6649,6 +6649,7 @@
     const st = doc.createElement('style');
     doc.head.appendChild(st);
     let pseudoN = 0;
+    const shadowJobs = [];
     const pseudoFix = (el, pc, which) => {
       if (!tiledDots(pc)) return;
       const url = dotTile(pc);
@@ -6669,6 +6670,8 @@
           return !/inset/.test(part) && !(parseFloat(nums[2] || '0') > 0);
         });
         el.style.boxShadow = keep.length ? keep.join(', ') : 'none';
+        const soft = splitTop(sh).filter(part => !/inset/.test(part) && keep.indexOf(part) === -1);
+        if (soft.length) shadowJobs.push([el, soft, cs]);
       }
       const bi = cs.backgroundImage;
       if (!tiled && bi && bi.indexOf('gradient') !== -1 && CLEAR.test(bi)) {
@@ -6684,6 +6687,55 @@
           return m ? 'rgba(' + m[0] + ', ' + m[1] + ', ' + m[2] + ', 0)' : c;
         });
       }
+    });
+    // 흐린 그림자는 캔버스로 직접 그린 그림을 상자 바로 밑에 깐다 (html2canvas 대신 브라우저가 흐림을 계산)
+    shadowJobs.forEach(([el, parts, cs]) => {
+      try {
+        const w = el.offsetWidth, h = el.offsetHeight;
+        if (!w || !h || !el.parentNode) return;
+        const sh = parts.map(part => {
+          const col = (part.match(/rgba?\([^)]*\)/) || ['rgba(0,0,0,.2)'])[0];
+          const n = (part.replace(/rgba?\([^)]*\)/g, '').match(/-?[\d.]+px/g) || []).map(parseFloat);
+          return { col, x: n[0] || 0, y: n[1] || 0, b: n[2] || 0, s: n[3] || 0 };
+        });
+        const pad = Math.ceil(Math.max.apply(null, sh.map(o => o.b * 1.5 + Math.abs(o.s) + Math.max(Math.abs(o.x), Math.abs(o.y)))) + 2);
+        const K = 2, W = w + pad * 2, H = h + pad * 2;
+        const cv = doc.createElement('canvas');
+        cv.width = Math.round(W * K); cv.height = Math.round(H * K);
+        const g = cv.getContext('2d');
+        const rad = v => { const x = parseFloat(v) || 0; return /%/.test(v) ? Math.min(w, h) * x / 100 : x; };
+        const r = [cs.borderTopLeftRadius, cs.borderTopRightRadius, cs.borderBottomRightRadius, cs.borderBottomLeftRadius].map(rad);
+        const FAR = (W + 50) * K;
+        sh.forEach(o => {
+          g.save();
+          g.shadowColor = o.col; g.shadowBlur = o.b * K;
+          g.shadowOffsetX = FAR + o.x * K; g.shadowOffsetY = o.y * K;
+          g.fillStyle = '#000';
+          g.beginPath();
+          const x0 = (pad - o.s) * K - FAR, y0 = (pad - o.s) * K, ww = (w + o.s * 2) * K, hh = (h + o.s * 2) * K;
+          if (g.roundRect) g.roundRect(x0, y0, ww, hh, r.map(v => Math.max(0, v + o.s) * K)); else g.rect(x0, y0, ww, hh);
+          g.fill();
+          g.restore();
+        });
+        const img = doc.createElement('img');
+        img.src = cv.toDataURL('image/png');
+        const pos = cs.position;
+        const left = pos === 'absolute' || pos === 'fixed' ? el.offsetLeft : el.offsetLeft;
+        img.style.cssText = 'position:absolute;pointer-events:none;margin:0;max-width:none;left:' + (left - pad) + 'px;top:' + (el.offsetTop - pad) + 'px;width:' + W + 'px;height:' + H + 'px;';
+        if (cs.transform && cs.transform !== 'none') {
+          const og = (cs.transformOrigin || '0 0').split(' ').map(parseFloat);
+          img.style.transform = cs.transform;
+          img.style.transformOrigin = (og[0] + pad) + 'px ' + (og[1] + pad) + 'px';
+        }
+        if (cs.opacity !== '1') img.style.opacity = cs.opacity;
+        if (cs.zIndex !== 'auto') img.style.zIndex = cs.zIndex;
+        // 그림자 그림의 기준 상자를 상자와 맞춘다: 상자의 offsetParent 안에 넣는다
+        const host = el.offsetParent && root.contains(el.offsetParent) || el.offsetParent === root ? el.offsetParent : null;
+        if (!host) return;
+        if (el.parentNode === host) host.insertBefore(img, el);
+        else host.insertBefore(img, host.firstChild);
+        if (pos === 'static') el.style.position = 'relative';
+      } catch (e) {}
     });
     // 절대배치된 SVG 는 html2canvas 가 자리·크기를 잘못 잡는다 → 같은 자리의 div 로 감싸고 SVG 는 꽉 채운다
     Array.from(root.querySelectorAll('svg')).forEach(svg => {
