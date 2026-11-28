@@ -4265,6 +4265,33 @@
     return m ? { col: m[1], shape: m[2] ? HL_FROM[m[2]] : null, pad: m[3] != null && m[3] !== '' ? parseInt(m[3], 10) : null }
              : { col: v, shape: null, pad: null };
   }
+  // 기본 모양·높이를 따르던 예전 형광펜에 지금 모양·높이를 박아 둔다 → 펜 설정을 바꿔도 이미 칠한 건 그대로
+  function bakeLegacyHighlights() {
+    const shape0 = state.hlShape || 'fill';
+    const g = parseInt(card.style.getPropertyValue('--hl-pad'), 10);
+    const pad0 = isNaN(g) ? (parseInt($('hlPadRange').value, 10) || 0) : g;
+    const re = /\{=(#[0-9a-fA-F]{3,8})(?:\.([frhu])?(-?\d{1,2})?)?\|/g;
+    const fix = v => v.replace(re, (all, col, sh, pd) => '{=' + hlJoin(col, sh ? HL_FROM[sh] : shape0, pd != null && pd !== '' ? parseInt(pd, 10) : pad0) + '|');
+    let changed = false;
+    ['quoteInput', 'titleInput', 'charInput', 'makerInput', 'creditSepInput'].forEach(id => {
+      const el = $(id);
+      if (!el) return;
+      const nv = fix(el.value);
+      if (nv !== el.value) { el.value = nv; changed = true; }
+    });
+    if (pageEdit.on) { const nm = fix(pageEdit.master); if (nm !== pageEdit.master) { pageEdit.master = nm; changed = true; } }
+    if (changed) renderCard();
+  }
+  // 선택한 글자가 모두 형광펜이면 그 범위를 돌려준다 (일부만 칠해져 있으면 새 형광펜을 칠하려는 것으로 본다)
+  function selectedHighlights() {
+    const ta = fmtEl();
+    if (!ta || ta.selectionStart === ta.selectionEnd) return false;
+    const chars = textToChars(ta.value);
+    const r = rawRangeToChars(chars, ta.selectionStart, ta.selectionEnd);
+    if (r.a === -1) return false;
+    const sel = chars.slice(r.a, r.b).filter(c => !/\s/.test(c.ch));
+    return sel.length > 0 && sel.every(c => c.hl);
+  }
   function hlJoin(col, shape, pad) {
     const tail = (shape ? HL_CODE[shape] : '') + (pad != null ? String(pad) : '');
     return col + (tail ? '.' + tail : '');
@@ -4280,7 +4307,7 @@
     }
     // 아래쪽만 칠하기 — em 단위라 글자 크기에 자동으로 비례한다
     return 'background-color:transparent;background-image:linear-gradient(' + col + ',' + col + ')'
-         + ';background-size:100% calc(' + frac + 'em + var(--hl-pad, 1px));background-position:0 100%'
+         + ';background-size:100% calc(' + frac + 'em + var(--hl-pad, 1px));background-position:0 calc(100% - var(--hl-pad, 1px))'
          + ';background-repeat:no-repeat';
   }
 
@@ -4687,7 +4714,10 @@
     editSelection(sel => {
       const allSame = sel.every(c => c.hl && hlSplit(c.hl).col === color);
       // 색만 바꾸고, 그 형광펜에 따로 정해 둔 모양은 그대로 둔다
-      sel.forEach(c => { const o = c.hl ? hlSplit(c.hl) : { shape: null, pad: null }; c.hl = allSame ? null : hlJoin(color, o.shape, o.pad); });
+      const g = parseInt(card.style.getPropertyValue('--hl-pad'), 10);
+      const penPad = isNaN(g) ? (parseInt($('hlPadRange').value, 10) || 0) : g;
+      sel.forEach(c => { const o = c.hl ? hlSplit(c.hl) : { shape: null, pad: null };
+        c.hl = allSame ? null : hlJoin(color, o.shape || state.hlShape || 'fill', o.pad != null ? o.pad : penPad); });
     });
   }
 
@@ -4936,17 +4966,14 @@
     btn.addEventListener('mousedown', ev => ev.preventDefault());   // 선택 유지
     btn.addEventListener('click', () => {
       // 형광펜이 칠해진 부분을 선택해 두었으면 그 형광펜만 이 모양으로 바꾼다
-      const ta = fmtEl();
-      if (ta && ta.selectionStart !== ta.selectionEnd) {
-        const chars = textToChars(ta.value);
-        const r = rawRangeToChars(chars, ta.selectionStart, ta.selectionEnd);
-        if (r.a !== -1 && chars.slice(r.a, r.b).some(c => c.hl)) {
-          const shp = btn.dataset.hls;
-          editSelection(sel => sel.forEach(c => { if (c.hl) { const o = hlSplit(c.hl); c.hl = hlJoin(o.col, shp, o.pad); } }));
-          toast('선택한 형광펜만 ' + btn.textContent.trim() + '(으)로');
-          return;
-        }
+      if (selectedHighlights()) {
+        const shp = btn.dataset.hls;
+        editSelection(sel => sel.forEach(c => { if (c.hl) { const o = hlSplit(c.hl); c.hl = hlJoin(o.col, shp, o.pad); } }));
+        toast('선택한 형광펜만 ' + btn.textContent.trim() + '(으)로');
+        return;
       }
+      // 칠할 글자를 골라 둔 상태거나 아무것도 안 고른 상태 → 다음에 칠할 형광펜 모양만 바꾼다
+      bakeLegacyHighlights();
       state.hlShape = btn.dataset.hls;
       document.querySelectorAll('.hl-shape-seg button').forEach(b => {
         b.classList.toggle('active', b.dataset.hls === state.hlShape);
@@ -4969,11 +4996,8 @@
     });
     el.addEventListener('input', () => {
       // 형광펜 부분을 선택해 두었으면 그 형광펜 높이만 바꾼다
-      const ta = fmtEl();
-      if (ta && ta.selectionStart !== ta.selectionEnd) {
-        const chars = textToChars(ta.value);
-        const r = rawRangeToChars(chars, ta.selectionStart, ta.selectionEnd);
-        if (r.a !== -1 && chars.slice(r.a, r.b).some(c => c.hl)) {
+      if (selectedHighlights()) {
+        {
           const pad = parseInt(el.value, 10) || 0;
           editSelection(sel => sel.forEach(c => { if (c.hl) { const o = hlSplit(c.hl); c.hl = hlJoin(o.col, o.shape, pad); } }));
           document.querySelectorAll('.hl-pad-val').forEach(v => { v.textContent = pad + 'px (선택)'; });
@@ -4981,6 +5005,7 @@
           return;
         }
       }
+      if (!el.dataset.baked) { bakeLegacyHighlights(); el.dataset.baked = '1'; setTimeout(() => { el.dataset.baked = ''; }, 1500); }
       $('hlPadRange').value = el.value;
       applyStyle();
     });
@@ -8126,8 +8151,9 @@
         } else {
           // 화면과 같게: 글자 상자(위아래 여백 포함) 그대로, 반칠·밑줄은 그 바닥에서 (비율 + 여백)만큼
           if (frac) {
+            // 글자 바닥(아래 여백 위)에 붙여 두고 위로 두꺼워진다
             const bandH = fontSize * frac + extra;
-            ry = ry + rh - bandH;
+            ry = ry + rh - extra - bandH;
             rh = bandH;
           }
         }
