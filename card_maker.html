@@ -2770,6 +2770,13 @@
           <button data-fmt2="webp">WebP</button>
         </div>
       </div>
+      <div class="field-group">
+        <label class="field-label">그리는 방식</label>
+        <div class="seg" id="capSeg">
+          <button type="button" data-cap="exact" title="브라우저가 화면에 그린 그대로 저장해요">화면 그대로</button>
+          <button type="button" data-cap="h2c" title="예전 방식 — 화면 그대로가 잘 안 될 때만">예전 방식</button>
+        </div>
+      </div>
       <div class="row">
         <div>
           <label class="field-label">저장 가로 크기</label>
@@ -6611,6 +6618,151 @@
   renderTplGrid();
   renderCard();
 
+  // ===== 화면 그대로 저장 — 브라우저가 직접 그린 모습을 그림으로 (SVG foreignObject, html-to-image) =====
+  // html2canvas 는 CSS 를 흉내 내서 다시 그리느라 화면과 달라지는 곳이 생긴다.
+  // 이 방식은 브라우저가 화면에 그리는 그대로 그림을 만든다. 실패하면 예전 방식(html2canvas)으로 돌아간다.
+  const CAP_KEY = 'quotecard:capMode';
+  function capExactOn() { try { return localStorage.getItem(CAP_KEY) !== 'h2c'; } catch (e) { return true; } }
+  let h2iLoading = null;
+  function loadHtmlToImage() {
+    if (window.htmlToImage) return Promise.resolve(window.htmlToImage);
+    if (h2iLoading) return h2iLoading;
+    const srcs = [
+      'https://cdnjs.cloudflare.com/ajax/libs/html-to-image/1.11.11/html-to-image.js',
+      'https://cdn.jsdelivr.net/npm/html-to-image@1.11.11/dist/html-to-image.js',
+      'https://unpkg.com/html-to-image@1.11.11/dist/html-to-image.js'
+    ];
+    const tryOne = src => new Promise((res, rej) => {
+      const el = document.createElement('script');
+      el.src = src; el.async = true;
+      el.onload = () => (window.htmlToImage ? res(window.htmlToImage) : rej(new Error('no htmlToImage')));
+      el.onerror = () => { el.remove(); rej(new Error('load ' + src)); };
+      document.head.appendChild(el);
+    });
+    h2iLoading = srcs.reduce((p, src) => p.catch(() => tryOne(src)), Promise.reject(new Error('start')))
+      .catch(e => { h2iLoading = null; throw e; });
+    return h2iLoading;
+  }
+  // 글자에 실제로 쓰인 글씨체만, 그것도 들어 있는 글자가 속한 조각(unicode-range)만 담아 간다
+  const fontDataCache = new Map();
+  function toDataURL(url) {
+    if (/^data:/.test(url)) return Promise.resolve(url);
+    if (fontDataCache.has(url)) return fontDataCache.get(url);
+    const p = fetch(url, { mode: 'cors' }).then(r => { if (!r.ok) throw new Error(r.status); return r.blob(); })
+      .then(b => new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.onerror = rej; fr.readAsDataURL(b); }));
+    fontDataCache.set(url, p);
+    p.catch(() => fontDataCache.delete(url));
+    return p;
+  }
+  const sheetTextCache = new Map();
+  function rangeHits(ur, codes) {
+    return ur.split(',').some(part => {
+      const m = part.trim().replace(/^U\+/i, '');
+      if (!m) return false;
+      let lo, hi;
+      if (m.indexOf('?') !== -1) { lo = parseInt(m.replace(/\?/g, '0'), 16); hi = parseInt(m.replace(/\?/g, 'F'), 16); }
+      else if (m.indexOf('-') !== -1) { const ab = m.split('-'); lo = parseInt(ab[0], 16); hi = parseInt(ab[1], 16); }
+      else { lo = hi = parseInt(m, 16); }
+      for (const c of codes) if (c >= lo && c <= hi) return true;
+      return false;
+    });
+  }
+  async function buildFontCSS(node) {
+    const fams = new Set();
+    const codes = new Set();
+    Array.from(node.textContent || '').forEach(ch => codes.add(ch.codePointAt(0)));
+    '0123456789.:/-+· '.split('').forEach(ch => codes.add(ch.codePointAt(0)));
+    [node].concat(Array.from(node.querySelectorAll('*'))).forEach(el => {
+      const add = cs => (cs.fontFamily || '').split(',').forEach(f => fams.add(f.trim().replace(/^['"]|['"]$/g, '').toLowerCase()));
+      add(getComputedStyle(el));
+      ['::before', '::after'].forEach(ps => { const c = getComputedStyle(el, ps); if (c.content && c.content !== 'none' && c.content !== 'normal') { add(c); Array.from(c.content.replace(/^["']|["']$/g, '')).forEach(ch => codes.add(ch.codePointAt(0))); } });
+    });
+    const faces = [];
+    const walk = (list, base) => Array.from(list || []).forEach(r => {
+      if (r.type === 5) faces.push([r, base]);
+      else if (r.cssRules) walk(r.cssRules, base);
+    });
+    for (const sheet of Array.from(document.styleSheets)) {
+      let list = null;
+      try { list = sheet.cssRules; } catch (e) { list = null; }
+      const base = sheet.href || location.href;
+      if (!list && sheet.href) {
+        try {
+          if (!sheetTextCache.has(sheet.href)) sheetTextCache.set(sheet.href, fetch(sheet.href).then(r => r.text()));
+          const txt = await sheetTextCache.get(sheet.href);
+          const tmp = new CSSStyleSheet();
+          tmp.replaceSync(txt.replace(/@import[^;]*;/g, ''));
+          list = tmp.cssRules;
+        } catch (e) { continue; }
+      }
+      walk(list, base);
+    }
+    const out = [];
+    for (const [r, base] of faces) {
+      const fam = (r.style.getPropertyValue('font-family') || '').trim().replace(/^['"]|['"]$/g, '').toLowerCase();
+      if (!fams.has(fam)) continue;
+      const ur = r.style.getPropertyValue('unicode-range');
+      if (ur && !rangeHits(ur, codes)) continue;
+      let src = r.style.getPropertyValue('src');
+      const urls = [];
+      src.replace(/url\(\s*(['"]?)([^'")]+)\1\s*\)/g, (all, q, u) => { urls.push(u); return all; });
+      try {
+        const datas = await Promise.all(urls.map(u => toDataURL(new URL(u, base).href)));
+        urls.forEach((u, i) => { src = src.split(u).join(datas[i]); });
+      } catch (e) { continue; }
+      const desc = ['font-family', 'font-style', 'font-weight', 'font-stretch', 'unicode-range', 'font-display']
+        .map(k => { const v = r.style.getPropertyValue(k); return v ? k + ':' + v + ';' : ''; }).join('');
+      out.push('@font-face{' + desc + 'src:' + src + ';}');
+    }
+    return out.join('\n');
+  }
+  // node 를 화면 그대로 캔버스로. prep() 은 찍기 직전 화면을 잠깐 바꾸고 되돌리는 함수를 돌려준다.
+  async function captureExact(node, scale, prep) {
+    const h2i = await loadHtmlToImage();
+    if (document.fonts && document.fonts.ready) await document.fonts.ready;
+    const fontCSS = await buildFontCSS(node);
+    const undo = prep ? prep() : null;
+    try {
+      const opts = { pixelRatio: scale, backgroundColor: null, cacheBust: false, fontEmbedCSS: fontCSS, skipAutoScale: true };
+      let cv = await h2i.toCanvas(node, opts);
+      // 사파리는 첫 번째에 그림이 빠지는 일이 있어 한 번 더 그린다
+      if (/^((?!chrome|android).)*safari/i.test(navigator.userAgent)) cv = await h2i.toCanvas(node, opts);
+      if (!cv || !cv.width || !cv.height) throw new Error('empty');
+      return cv;
+    } finally { if (undo) undo(); }
+  }
+  // 카드 찍기 전: 미리보기용 격자를 감추고, 투명 배경이면 배경·덮개를 뺀다
+  function prepCardForExact() {
+    const keep = { cls: card.classList.contains('trans-preview'), bgD: cardBg.style.display, ov: $('cardOverlay').style.display, tr: $('cardTrans').style.display, cbg: card.style.background };
+    card.classList.remove('trans-preview');
+    $('cardTrans').style.display = 'none';
+    if (state.transBg) { cardBg.style.display = 'none'; $('cardOverlay').style.display = 'none'; card.style.background = 'transparent'; }
+    return () => {
+      if (keep.cls) card.classList.add('trans-preview');
+      $('cardTrans').style.display = keep.tr; cardBg.style.display = keep.bgD; $('cardOverlay').style.display = keep.ov; card.style.background = keep.cbg;
+    };
+  }
+  // 저장·복사가 쓰는 입구 — 화면 그대로 먼저, 안 되면 예전 방식
+  function captureNode(node, opt, prep) {
+    if (!capExactOn()) return html2canvas(node, opt);
+    return captureExact(node, opt.scale || 2, prep).catch(err => {
+      console.warn('화면 그대로 저장 실패 → 예전 방식으로', err);
+      return html2canvas(node, opt);
+    });
+  }
+  window.qcCapture = (node, opt) => captureNode(node, opt);
+  (function () {
+    const seg = $('capSeg');
+    if (!seg) return;
+    const sync = () => seg.querySelectorAll('button').forEach(b => b.classList.toggle('active', (b.dataset.cap === 'exact') === capExactOn()));
+    seg.querySelectorAll('button').forEach(b => b.addEventListener('click', () => {
+      try { localStorage.setItem(CAP_KEY, b.dataset.cap); } catch (e) {}
+      sync();
+      if (b.dataset.cap === 'exact') loadHtmlToImage().catch(() => {});
+    }));
+    sync();
+  })();
+
   // html2canvas 보정 — (1) 흐린 그림자를 상자 '위에' 덮어 그려 회색 판이 생기고,
   // (2) 그라데이션의 transparent 를 검정 투명으로 섞어 회색 얼룩이 생긴다.
   // 저장·복사용 복제본에서만 흐린 그림자를 빼고, transparent 는 옆 색의 투명으로 바꾼다.
@@ -8087,7 +8239,7 @@
         cardBg.style.transform = 'none';
         cardBg.style.backgroundImage = 'url(' + blurredURL + ')';
 
-        return html2canvas(card, opt).then(src => {
+        return captureNode(card, opt, prepCardForExact).then(src => {
           cardBg.style.backgroundImage = savedBgImage;
           cardBg.style.filter = savedFilter;
           cardBg.style.transform = savedTransform;
@@ -8111,7 +8263,7 @@
     }
 
     // 블러 없음 — 통째로 캡처 후 둥근 모서리만 적용
-    return html2canvas(card, opt).then(src => {
+    return captureNode(card, opt, prepCardForExact).then(src => {
       unlockCardSize();
       const w = src.width, h = src.height;
       const out = document.createElement('canvas');
@@ -10408,7 +10560,7 @@
   function tkCanvas() {
     const chat = $('chat');
     const outW = parseInt($('tkSaveWidthRange').value, 10) || 840;
-    return html2canvas(chat, { scale: outW / chat.offsetWidth, useCORS: true, backgroundColor: null });
+    return (window.qcCapture || html2canvas)(chat, { scale: outW / chat.offsetWidth, useCORS: true, backgroundColor: null });
   }
 
   // 미리보기 우클릭 — 발췌와 같은 커스텀 메뉴(복사/저장)를 쓴다
@@ -10462,7 +10614,7 @@
     });
     imgs.forEach(im => { im.style.visibility = 'hidden'; });
     let base;
-    try { base = await html2canvas(chat, { scale: scale, useCORS: true, backgroundColor: null }); }
+    try { base = await (window.qcCapture || html2canvas)(chat, { scale: scale, useCORS: true, backgroundColor: null }); }
     finally { imgs.forEach(im => { im.style.visibility = ''; }); }
     const W = base.width, H = base.height;
     // 프레임 시간표 — 움짤 하나면 그 박자 그대로, 여럿이면 가장 짧은 박자로 맞춰 함께 돈다
