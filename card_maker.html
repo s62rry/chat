@@ -4307,7 +4307,9 @@
     }
     // 아래쪽만 칠하기 — em 단위라 글자 크기에 자동으로 비례한다
     return 'background-color:transparent;background-image:linear-gradient(' + col + ',' + col + ')'
-         + ';background-size:100% calc(' + frac + 'em + var(--hl-pad, 1px));background-position:0 calc(100% - var(--hl-pad, 1px))'
+         + ';background-size:100% calc(' + frac + 'em + var(--hl-pad, 1px));background-position:0 '
+         // 반칠은 글자 바닥에 붙어 위로, 밑줄은 윗선을 그대로 두고 아래로 두꺼워진다
+         + ((shape || state.hlShape) === 'under' ? '100%' : 'calc(100% - var(--hl-pad, 1px))')
          + ';background-repeat:no-repeat';
   }
 
@@ -8153,7 +8155,7 @@
           if (frac) {
             // 글자 바닥(아래 여백 위)에 붙여 두고 위로 두꺼워진다
             const bandH = fontSize * frac + extra;
-            ry = ry + rh - extra - bandH;
+            ry = ry + rh - (shp === 'under' ? 0 : extra) - bandH;
             rh = bandH;
           }
         }
