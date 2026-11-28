@@ -1870,7 +1870,7 @@
         </div>
         <div class="pop-extra">
           <span class="fh-tip">모양</span>
-          <div class="seg hl-shape-seg" style="flex:1;">
+          <div class="seg hl-shape-seg" style="flex:1;" title="글을 선택하고 누르면 그 형광펜만 바뀌어요. 선택 없이 누르면 기본 모양이 바뀌어요">
             <button data-hls="fill" class="active">채우기</button>
             <button data-hls="round">둥근끝</button>
             <button data-hls="half">반칠</button>
@@ -1983,7 +1983,7 @@
         </div>
         <div class="pop-extra">
           <span class="fh-tip">모양</span>
-          <div class="seg hl-shape-seg" style="flex:1;">
+          <div class="seg hl-shape-seg" style="flex:1;" title="글을 선택하고 누르면 그 형광펜만 바뀌어요. 선택 없이 누르면 기본 모양이 바뀌어요">
             <button data-hls="fill" class="active">채우기</button>
             <button data-hls="round">둥근끝</button>
             <button data-hls="half">반칠</button>
@@ -4256,11 +4256,18 @@
   // 형광펜 모양 — 글자 높이에 대한 띠 두께 비율.
   // 'fill'/'round' 는 글자 전체를 덮고, 'under'/'half' 는 아래쪽만 칠한다.
   const HL_FRACTION = { under: 0.14, half: 0.45 };
+  // 형광펜마다 모양을 따로 — {=#색.h|글씨} 처럼 색 뒤에 .f .r .h .u 를 붙인다 (없으면 기본 모양)
+  const HL_CODE = { fill: 'f', round: 'r', half: 'h', under: 'u' };
+  const HL_FROM = { f: 'fill', r: 'round', h: 'half', u: 'under' };
+  function hlSplit(v) {
+    const m = /^(#[0-9a-fA-F]{3,8})(?:\.([frhu]))?$/.exec(v || '');
+    return m ? { col: m[1], shape: m[2] ? HL_FROM[m[2]] : null } : { col: v, shape: null };
+  }
 
   // 형광펜 한 구간에 넣을 인라인 스타일 (화면용).
   // 저장할 때는 이 배경을 숨기고 측정한 자리에 직접 띠를 그린다.
-  function hlInlineStyle(col) {
-    const frac = HL_FRACTION[state.hlShape];
+  function hlInlineStyle(col, shape) {
+    const frac = HL_FRACTION[shape || state.hlShape];
     if (!frac) {
       // 전체 칠하기 — 둥근끝은 CSS 클래스로 모서리를 굴린다
       return 'background-color:' + col;
@@ -4276,7 +4283,7 @@
   //   {=#rrggbb|글씨}  → 형광펜 (구간마다 색을 따로 가질 수 있게)
   // 예전 ==글씨== 도 계속 읽고, 편집하면 색이 붙은 형태로 바뀐다.
   //   {+1|글씨}  {+2|글씨}  {-1|글씨}  → 글자 크기 (크게 / 더 크게 / 작게)
-  const COLOR_OPEN = /^\{(?:(=?)(#[0-9a-fA-F]{3,8})|([+-][12]))\|/;
+  const COLOR_OPEN = /^\{(?:(=?)(#[0-9a-fA-F]{3,8}(?:\.[frhu])?)|([+-][12]))\|/;
   const SIZE_EM = { '+1': 1.3, '+2': 1.6, '-1': 0.8, '-2': 0.65 };
   // 한 줄에 --- 만 있는 구분선
   const SEP_LINE = /^[ \t]*-{3,}[ \t]*(?=\n|$)/;
@@ -4404,10 +4411,13 @@
             out += cm[3]
               ? '<span class="qsz" style="font-size:' + SIZE_EM[cm[3]] + 'em">' + body + '</span>'
               : (cm[1] === '=')
-              ? '<mark class="qhl' + (state.hlShape === 'round' ? ' hl-round' : '')
-                + '" data-hl="' + cm[2] + '" style="'
-                + hlInlineStyle(cm[2]) + '">' + body + '</mark>'
-              : '<span style="color:' + cm[2] + '">' + body + '</span>';
+              ? (function () {
+                  const hs = hlSplit(cm[2]), shp = hs.shape || state.hlShape;
+                  return '<mark class="qhl' + (shp === 'round' ? ' hl-round' : '')
+                    + '" data-hl="' + hs.col + '" data-hls="' + shp + '" style="'
+                    + hlInlineStyle(hs.col, shp) + '">' + body + '</mark>';
+                })()
+              : '<span style="color:' + hlSplit(cm[2]).col + '">' + body + '</span>';
             i = close + 1;
             continue;
           }
@@ -4477,9 +4487,12 @@
             const styled = cm[3]
               ? '<span class="tk-sz">' + inner + '</span>'
               : (cm[1] === '=')
-              ? '<span class="tk-h' + (state.hlShape === 'round' ? ' hl-round' : '')
-                + '" style="' + hlInlineStyle(cm[2]) + '">' + inner + '</span>'
-              : '<span style="color:' + cm[2] + '">' + inner + '</span>';
+              ? (function () {
+                  const hs = hlSplit(cm[2]), shp = hs.shape || state.hlShape;
+                  return '<span class="tk-h' + (shp === 'round' ? ' hl-round' : '')
+                    + '" style="' + hlInlineStyle(hs.col, shp) + '">' + inner + '</span>';
+                })()
+              : '<span style="color:' + hlSplit(cm[2]).col + '">' + inner + '</span>';
             out += '<span class="tk-mark">' + escapeHtml(cm[0]) + '</span>'
                  + styled
                  + '<span class="tk-mark">}</span>';
@@ -4665,8 +4678,9 @@
   // 글씨색과 같은 방식이라 구간마다 다른 색을 쓸 수 있다.
   function setSelHighlight(color) {
     editSelection(sel => {
-      const allSame = sel.every(c => c.hl === color);
-      sel.forEach(c => { c.hl = allSame ? null : color; });
+      const allSame = sel.every(c => c.hl && hlSplit(c.hl).col === color);
+      // 색만 바꾸고, 그 형광펜에 따로 정해 둔 모양은 그대로 둔다
+      sel.forEach(c => { const sh = c.hl ? hlSplit(c.hl).shape : null; c.hl = allSame ? null : color + (sh ? '.' + HL_CODE[sh] : ''); });
     });
   }
 
@@ -4914,6 +4928,18 @@
   document.querySelectorAll('.hl-shape-seg button').forEach(btn => {
     btn.addEventListener('mousedown', ev => ev.preventDefault());   // 선택 유지
     btn.addEventListener('click', () => {
+      // 형광펜이 칠해진 부분을 선택해 두었으면 그 형광펜만 이 모양으로 바꾼다
+      const ta = fmtEl();
+      if (ta && ta.selectionStart !== ta.selectionEnd) {
+        const chars = textToChars(ta.value);
+        const r = rawRangeToChars(chars, ta.selectionStart, ta.selectionEnd);
+        if (r.a !== -1 && chars.slice(r.a, r.b).some(c => c.hl)) {
+          const shp = btn.dataset.hls;
+          editSelection(sel => sel.forEach(c => { if (c.hl) c.hl = hlSplit(c.hl).col + '.' + HL_CODE[shp]; }));
+          toast('선택한 형광펜만 ' + btn.textContent.trim() + '(으)로');
+          return;
+        }
+      }
       state.hlShape = btn.dataset.hls;
       document.querySelectorAll('.hl-shape-seg button').forEach(b => {
         b.classList.toggle('active', b.dataset.hls === state.hlShape);
@@ -5032,8 +5058,8 @@
     let style = '';
     if (c.em) style += 'font-style:italic;';
     if (c.st) style += 'text-decoration:line-through;';
-    if (c.hl) style += 'background:' + c.hl + ';border-radius:2px;'
-                     + (c.col ? '' : 'color:' + (richIsLight(c.hl) ? '#1a1d24' : '#fff') + ';');
+    if (c.hl) style += 'background:' + hlSplit(c.hl).col + ';border-radius:2px;'
+                     + (c.col ? '' : 'color:' + (richIsLight(hlSplit(c.hl).col) ? '#1a1d24' : '#fff') + ';');
     if (c.col) style += 'color:' + c.col + ';';
     if (c.sz && SIZE_EM[c.sz]) style += 'font-size:' + SIZE_EM[c.sz] + 'em;';
     return '<span data-a="' + richAttrKey(c) + '"' + (c.b ? ' class="rk-b"' : '')
@@ -8054,7 +8080,8 @@
         let ry = (r.top - baseRect.top) / (sc || 1) - bt;
         let rw = r.width / (sc || 1);
         let rh = r.height / (sc || 1);
-        const frac = HL_FRACTION[state.hlShape];
+        const shp = mk.dataset.hls || state.hlShape;
+        const frac = HL_FRACTION[shp];
         if (vert) {
           // 세로쓰기 — 글자가 위아래로 흐르므로 띠도 좌우 기준으로 계산
           rx += leading * 0.5 - extra;
@@ -8076,7 +8103,7 @@
         rects.push({
           x: rx, y: ry, w: rw, h: rh,
           col: col,
-          round: state.hlShape === 'round'
+          round: shp === 'round'
         });
       }
     });
