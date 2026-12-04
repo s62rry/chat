@@ -2766,6 +2766,13 @@
         <div class="field-group">
           <textarea id="noteText" rows="2" placeholder="글을 쓰세요" style="min-height:52px;"></textarea>
         </div>
+        <div class="field-group" style="display:flex;align-items:center;gap:8px;">
+          <select id="noteFont" style="flex:1;min-width:0;" title="이 글의 글씨체"></select>
+          <span class="seg" id="notePageSeg" style="width:auto;flex-shrink:0;">
+            <button type="button" data-np="one" title="지금 보는 장에만 나와요">이 장만</button>
+            <button type="button" data-np="all" title="모든 장에 똑같이 나와요">모든 장</button>
+          </span>
+        </div>
         <div class="field-group">
           <label class="field-label">스타일</label>
           <div class="seg" id="noteStyleSeg">
@@ -7067,8 +7074,15 @@
     while (noteLayer.children.length > list.length) noteLayer.lastChild.remove();
     while (noteLayer.children.length < list.length) { const d = document.createElement('div'); d.appendChild(document.createElement('span')); noteLayer.appendChild(d); }
     if (noteSel >= list.length) noteSel = Math.max(0, list.length - 1);
+    const pageOf = n => (n.pg == null ? -1 : n.pg);
+    const onPage = n => pageOf(n) === -1 || pageOf(n) === curPage;
+    // 고른 글이 이 장에 없으면 이 장에 있는 첫 글로
+    if (list[noteSel] && !onPage(list[noteSel])) { const k = list.findIndex(onPage); if (k !== -1) noteSel = k; }
     list.forEach((n, i) => {
       const el = noteLayer.children[i];
+      el.style.display = onPage(n) ? '' : 'none';
+      if (n.font) { const f = allFonts().find(x => x.family === n.font); if (f && f.url) loadFontUrl(f.url, f.family); }
+      el.style.fontFamily = n.font || '';
       el.className = 'card-note ns-' + (n.style || 'plain') + (i === noteSel && list.length && document.body.classList.contains('notes-edit') ? ' note-sel' : '');
       el.dataset.idx = i;
       const sp = el.firstChild;
@@ -7091,13 +7105,23 @@
     const chips = $('noteChips'); if (!chips) return;
     chips.innerHTML = '';
     (state.notes || []).forEach((n, i) => {
+      if (!(n.pg == null || n.pg === curPage)) return;
       const b = document.createElement('button');
       b.type = 'button'; b.className = 'mini-btn' + (i === noteSel ? ' active' : '');
       b.textContent = (n.t || '').split('\n')[0].trim() || ('글 ' + (i + 1));
       b.addEventListener('click', () => { noteSel = i; applyNotes(); loadNoteUI(); });
       chips.appendChild(b);
     });
-    const has = !!(state.notes || []).length;
+    const has = (state.notes || []).some(n => n.pg == null || n.pg === curPage);
+    // 글씨체 목록 — 카드 글씨체 + 기본·내가 넣은 글씨체
+    const sel = $('noteFont'), fonts = allFonts();
+    if (sel.dataset.n !== String(fonts.length)) {
+      sel.innerHTML = '';
+      const o0 = document.createElement('option'); o0.value = ''; o0.textContent = '글씨체: 카드와 같게'; sel.appendChild(o0);
+      fonts.forEach(f => { const o = document.createElement('option'); o.value = f.family; o.textContent = f.name; o.style.fontFamily = f.family; sel.appendChild(o); });
+      sel.dataset.n = String(fonts.length);
+    }
+    $('notePageSeg').style.display = getPages().length > 1 ? '' : 'none';
     $('noteOpts').style.display = has ? '' : 'none';
     $('noteDel').style.display = has ? '' : 'none';
   }
@@ -7105,6 +7129,9 @@
     const n = noteCur(); if (!n) return;
     if (document.activeElement !== $('noteText')) $('noteText').value = n.t || '';
     $('noteColor').value = n.color || '#ffffff';
+    $('noteFont').value = n.font || '';
+    $('noteFont').style.fontFamily = n.font || '';
+    document.querySelectorAll('#notePageSeg button').forEach(b => b.classList.toggle('active', (b.dataset.np === 'all') === (n.pg == null)));
     $('noteBg').value = n.bg || '#000000';
     $('noteSizeRange').value = n.size || 22; $('noteSizeVal').textContent = (n.size || 22) + 'px';
     $('noteRotRange').value = n.rot || 0; $('noteRotVal').textContent = (n.rot || 0) + '°';
@@ -7116,7 +7143,9 @@
   function noteSet(k, v) { const n = noteCur(); if (!n) return; n[k] = v; applyNotes(); loadNoteUI(); }
   $('noteAdd').addEventListener('click', () => {
     const k = state.notes.length;
-    state.notes.push({ t: '여기에 글', x: 50, y: Math.min(85, 22 + k * 12), size: 22, color: '#ffffff', bg: '#000000', style: 'box', align: 'center', rot: 0 });
+    // 장이 여러 개면 지금 보는 장에만 얹는다 (모든 장에 두려면 '모든 장')
+    state.notes.push({ t: '여기에 글', x: 50, y: Math.min(85, 22 + (k % 6) * 12), size: 22, color: '#ffffff', bg: '#000000', style: 'box', align: 'center', rot: 0,
+      pg: getPages().length > 1 ? curPage : null });
     noteSel = state.notes.length - 1;
     document.body.classList.add('notes-edit');
     applyNotes(); loadNoteUI();
@@ -7125,11 +7154,19 @@
   $('noteDel').addEventListener('click', () => {
     if (!state.notes.length) return;
     state.notes.splice(noteSel, 1);
-    noteSel = Math.max(0, noteSel - 1);
+    const k = state.notes.findIndex(n => n.pg == null || n.pg === curPage);
+    noteSel = k === -1 ? 0 : k;
     applyNotes(); loadNoteUI();
   });
   $('noteText').addEventListener('input', () => noteSet('t', $('noteText').value));
   $('noteColor').addEventListener('input', () => noteSet('color', $('noteColor').value));
+  $('noteFont').addEventListener('change', () => {
+    const fam = $('noteFont').value;
+    const f = allFonts().find(x => x.family === fam);
+    if (f && f.url) loadFontUrl(f.url, f.family);
+    noteSet('font', fam || null);
+  });
+  document.querySelectorAll('#notePageSeg button').forEach(b => b.addEventListener('click', () => noteSet('pg', b.dataset.np === 'all' ? null : curPage)));
   $('noteBg').addEventListener('input', () => noteSet('bg', $('noteBg').value));
   $('noteSizeRange').addEventListener('input', () => noteSet('size', parseInt($('noteSizeRange').value, 10)));
   $('noteRotRange').addEventListener('input', () => noteSet('rot', parseInt($('noteRotRange').value, 10)));
