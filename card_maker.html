@@ -887,6 +887,20 @@
     pointer-events: none;
   }
   .card-inner { position: relative; z-index: 1; }
+  /* 스토리 글 — 카드 위 아무 데나 얹는 글 (인스타 스토리 글처럼) */
+  #cardNotes { position: absolute; inset: 0; z-index: 3; pointer-events: none; }
+  #cardNotes .card-note { position: absolute; pointer-events: auto; cursor: grab; touch-action: none; user-select: none;
+    max-width: 86%; white-space: pre-wrap; overflow-wrap: break-word; word-break: keep-all; line-height: 1.45; font-weight: 700; }
+  #cardNotes .card-note:active { cursor: grabbing; }
+  #cardNotes .card-note.note-sel { outline: 2px dashed color-mix(in srgb, var(--accent) 65%, transparent); outline-offset: 6px; }
+  #cardNotes .card-note > span { padding: 0.12em 0.42em; border-radius: 0.28em; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
+  #cardNotes .ns-plain > span { padding: 0; text-shadow: 0 1px 3px rgba(0,0,0,.35); }
+  #cardNotes .ns-neon > span { padding: 0; }
+  #cardNotes .ns-type { font-family: ui-monospace, 'D2Coding', Consolas, 'Courier New', monospace; font-weight: 600; }
+  #cardNotes .ns-type > span { border-radius: 2px; }
+  .note-chips { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px; }
+  .note-chips button { max-width: 120px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .note-chips button.active { outline: 2px solid var(--accent); outline-offset: 1px; }
   /* 템플릿 장식 레이어 — 배경 위, 글자 아래 */
   #cardTpl { position: absolute; inset: 0; pointer-events: none; display: none; color: var(--tpl-ink, inherit); }
   #card.tpl-on #cardTpl { display: block; }
@@ -2734,6 +2748,62 @@
             <span class="slider-val" id="cornerInsetVal">18px</span>
           </div>
         </div>
+      </div>
+    </div>
+
+    <!-- 스토리 글 -->
+    <div class="section" data-tab="card">
+      <div class="section-title">스토리 글</div>
+      <div class="field-group">
+        <label class="field-label" style="display:flex;align-items:center;">
+          카드 위 글
+          <button class="mini-btn" id="noteAdd" type="button" title="카드 위에 글 하나 더 얹기">+ 글 추가</button>
+          <button class="mini-btn" id="noteDel" type="button" title="고른 글 지우기" style="display:none;">지우기</button>
+        </label>
+        <div class="note-chips" id="noteChips"></div>
+      </div>
+      <div id="noteOpts" style="display:none;">
+        <div class="field-group">
+          <textarea id="noteText" rows="2" placeholder="글을 쓰세요" style="min-height:52px;"></textarea>
+        </div>
+        <div class="field-group">
+          <label class="field-label">스타일</label>
+          <div class="seg" id="noteStyleSeg">
+            <button type="button" data-ns="plain">기본</button>
+            <button type="button" data-ns="box">상자</button>
+            <button type="button" data-ns="soft">반투명</button>
+            <button type="button" data-ns="neon">네온</button>
+            <button type="button" data-ns="type">타자기</button>
+          </div>
+        </div>
+        <div class="field-group" style="display:flex;align-items:center;gap:10px;">
+          <label class="field-label" style="margin:0;">글자</label>
+          <input type="color" class="swatch-input" id="noteColor" value="#ffffff">
+          <label class="field-label" id="noteBgLab" style="margin:0 0 0 8px;">상자</label>
+          <input type="color" class="swatch-input" id="noteBg" value="#000000">
+          <span class="seg" id="noteAlignSeg" style="margin-left:auto;width:auto;">
+            <button type="button" data-na="left">왼</button>
+            <button type="button" data-na="center">가운데</button>
+            <button type="button" data-na="right">오른</button>
+          </span>
+        </div>
+        <div class="row">
+          <div>
+            <label class="field-label">크기</label>
+            <div class="slider-row">
+              <input type="range" id="noteSizeRange" min="10" max="72" value="22">
+              <span class="slider-val" id="noteSizeVal">22px</span>
+            </div>
+          </div>
+          <div>
+            <label class="field-label">기울기</label>
+            <div class="slider-row">
+              <input type="range" id="noteRotRange" min="-30" max="30" value="0">
+              <span class="slider-val" id="noteRotVal">0°</span>
+            </div>
+          </div>
+        </div>
+        <div class="hint">카드 위의 글을 끌어서 옮기고, 두 번 누르면 바로 고칠 수 있어요.</div>
       </div>
     </div>
 
@@ -4890,6 +4960,7 @@
     cardCredit.style.display = state.showCredit ? '' : 'none';
 
     if (typeof applyTemplate === 'function') applyTemplate();
+    if (typeof applyNotes === 'function') applyNotes();
     updatePageNav();
   }
   // "이름｜" 을 다 치는 순간(또는 붙여넣는 순간) 이름에 __굵게__ 를 실제로 넣는다.
@@ -6984,6 +7055,123 @@
       svg.style.cssText = 'position:static;display:block;width:100%;height:100%;opacity:1;transform:none;';
     });
   }
+  // ============ 스토리 글 — 카드 위 아무 데나 얹는 글 ============
+  if (!Array.isArray(state.notes)) state.notes = [];
+  let noteSel = 0;
+  const noteLayer = (() => { let el = $('cardNotes'); if (!el) { el = document.createElement('div'); el.id = 'cardNotes'; card.appendChild(el); } return el; })();
+  function noteCur() { return state.notes[noteSel] || null; }
+  function noteRgba(hex, a) { const m = /^#?([0-9a-f]{6})$/i.exec(hex || ''); if (!m) return hex; const n = parseInt(m[1], 16); return 'rgba(' + (n >> 16) + ',' + ((n >> 8) & 255) + ',' + (n & 255) + ',' + a + ')'; }
+  function applyNotes() {
+    if (!window.__notesReady) return;
+    const list = state.notes || [];
+    while (noteLayer.children.length > list.length) noteLayer.lastChild.remove();
+    while (noteLayer.children.length < list.length) { const d = document.createElement('div'); d.appendChild(document.createElement('span')); noteLayer.appendChild(d); }
+    if (noteSel >= list.length) noteSel = Math.max(0, list.length - 1);
+    list.forEach((n, i) => {
+      const el = noteLayer.children[i];
+      el.className = 'card-note ns-' + (n.style || 'plain') + (i === noteSel && list.length && document.body.classList.contains('notes-edit') ? ' note-sel' : '');
+      el.dataset.idx = i;
+      const sp = el.firstChild;
+      if (sp.textContent !== (n.t || ' ')) sp.textContent = n.t || ' ';
+      el.style.left = n.x + '%';
+      el.style.top = n.y + '%';
+      el.style.fontSize = (n.size || 22) + 'px';
+      el.style.textAlign = n.align || 'center';
+      el.style.transform = 'translate(-50%, -50%)' + (n.rot ? ' rotate(' + n.rot + 'deg)' : '');
+      const col = n.color || '#ffffff', bg = n.bg || '#000000';
+      el.style.color = col;
+      sp.style.background = ''; sp.style.textShadow = '';
+      if (n.style === 'box' || n.style === 'type') sp.style.background = bg;
+      else if (n.style === 'soft') sp.style.background = noteRgba(bg, 0.55);
+      else if (n.style === 'neon') sp.style.textShadow = '0 0 4px ' + col + ', 0 0 10px ' + col + ', 0 0 20px ' + noteRgba(col, 0.8);
+    });
+    renderNoteUI();
+  }
+  function renderNoteUI() {
+    const chips = $('noteChips'); if (!chips) return;
+    chips.innerHTML = '';
+    (state.notes || []).forEach((n, i) => {
+      const b = document.createElement('button');
+      b.type = 'button'; b.className = 'mini-btn' + (i === noteSel ? ' active' : '');
+      b.textContent = (n.t || '').split('\n')[0].trim() || ('글 ' + (i + 1));
+      b.addEventListener('click', () => { noteSel = i; applyNotes(); loadNoteUI(); });
+      chips.appendChild(b);
+    });
+    const has = !!(state.notes || []).length;
+    $('noteOpts').style.display = has ? '' : 'none';
+    $('noteDel').style.display = has ? '' : 'none';
+  }
+  function loadNoteUI() {
+    const n = noteCur(); if (!n) return;
+    if (document.activeElement !== $('noteText')) $('noteText').value = n.t || '';
+    $('noteColor').value = n.color || '#ffffff';
+    $('noteBg').value = n.bg || '#000000';
+    $('noteSizeRange').value = n.size || 22; $('noteSizeVal').textContent = (n.size || 22) + 'px';
+    $('noteRotRange').value = n.rot || 0; $('noteRotVal').textContent = (n.rot || 0) + '°';
+    document.querySelectorAll('#noteStyleSeg button').forEach(b => b.classList.toggle('active', b.dataset.ns === (n.style || 'plain')));
+    document.querySelectorAll('#noteAlignSeg button').forEach(b => b.classList.toggle('active', b.dataset.na === (n.align || 'center')));
+    const showBg = n.style === 'box' || n.style === 'soft' || n.style === 'type';
+    $('noteBg').style.display = $('noteBgLab').style.display = showBg ? '' : 'none';
+  }
+  function noteSet(k, v) { const n = noteCur(); if (!n) return; n[k] = v; applyNotes(); loadNoteUI(); }
+  $('noteAdd').addEventListener('click', () => {
+    const k = state.notes.length;
+    state.notes.push({ t: '여기에 글', x: 50, y: Math.min(85, 22 + k * 12), size: 22, color: '#ffffff', bg: '#000000', style: 'box', align: 'center', rot: 0 });
+    noteSel = state.notes.length - 1;
+    document.body.classList.add('notes-edit');
+    applyNotes(); loadNoteUI();
+    setTimeout(() => { $('noteText').focus(); $('noteText').select(); }, 30);
+  });
+  $('noteDel').addEventListener('click', () => {
+    if (!state.notes.length) return;
+    state.notes.splice(noteSel, 1);
+    noteSel = Math.max(0, noteSel - 1);
+    applyNotes(); loadNoteUI();
+  });
+  $('noteText').addEventListener('input', () => noteSet('t', $('noteText').value));
+  $('noteColor').addEventListener('input', () => noteSet('color', $('noteColor').value));
+  $('noteBg').addEventListener('input', () => noteSet('bg', $('noteBg').value));
+  $('noteSizeRange').addEventListener('input', () => noteSet('size', parseInt($('noteSizeRange').value, 10)));
+  $('noteRotRange').addEventListener('input', () => noteSet('rot', parseInt($('noteRotRange').value, 10)));
+  document.querySelectorAll('#noteStyleSeg button').forEach(b => b.addEventListener('click', () => noteSet('style', b.dataset.ns)));
+  document.querySelectorAll('#noteAlignSeg button').forEach(b => b.addEventListener('click', () => noteSet('align', b.dataset.na)));
+  // 편집칸에 있을 때만 고른 글에 점선 표시 (저장본에는 안 나오게)
+  ['noteText', 'noteColor', 'noteBg', 'noteSizeRange', 'noteRotRange'].forEach(id => $(id).addEventListener('focus', () => { document.body.classList.add('notes-edit'); applyNotes(); }));
+  document.addEventListener('pointerdown', ev => {
+    if (!document.body.classList.contains('notes-edit')) return;
+    if (ev.target.closest && (ev.target.closest('.card-note') || ev.target.closest('#noteOpts') || ev.target.closest('#noteAdd') || ev.target.closest('#noteChips'))) return;
+    document.body.classList.remove('notes-edit'); applyNotes();
+  });
+  // 카드 위에서 끌어 옮기기 / 두 번 눌러 고치기
+  noteLayer.addEventListener('pointerdown', ev => {
+    const el = ev.target.closest && ev.target.closest('.card-note');
+    if (!el) return;
+    const idx = parseInt(el.dataset.idx, 10);
+    const n = state.notes[idx]; if (!n) return;
+    noteSel = idx; document.body.classList.add('notes-edit');
+    applyNotes(); loadNoteUI();
+    ev.preventDefault(); ev.stopPropagation();
+    el.setPointerCapture(ev.pointerId);
+    const rect = card.getBoundingClientRect();
+    const sx = ev.clientX, sy = ev.clientY, x0 = n.x, y0 = n.y;
+    const move = mv => {
+      n.x = Math.round(Math.min(105, Math.max(-5, x0 + (mv.clientX - sx) / rect.width * 100)) * 10) / 10;
+      n.y = Math.round(Math.min(105, Math.max(-5, y0 + (mv.clientY - sy) / rect.height * 100)) * 10) / 10;
+      el.style.left = n.x + '%'; el.style.top = n.y + '%';
+    };
+    const up = () => { el.removeEventListener('pointermove', move); el.removeEventListener('pointerup', up); el.removeEventListener('pointercancel', up); applyNotes(); };
+    el.addEventListener('pointermove', move); el.addEventListener('pointerup', up); el.addEventListener('pointercancel', up);
+  });
+  noteLayer.addEventListener('dblclick', ev => {
+    const el = ev.target.closest && ev.target.closest('.card-note'); if (!el) return;
+    if (window.showEdTab) window.showEdTab('card');
+    const sec = document.querySelector('.editor .section[data-sec="스토리 글"]');
+    if (sec) { sec.classList.remove('collapsed'); if (!window.matchMedia('(max-width: 860px)').matches) sec.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
+    setTimeout(() => { $('noteText').focus(); $('noteText').select(); }, 50);
+  });
+  window.__notesReady = true;
+  applyNotes(); loadNoteUI();
+
   function applyDecor() {
     const pat = $('cardPattern'), vig = $('cardVignette');
     const corners = $('cardCorners');
@@ -7764,6 +7952,8 @@
     state.vertDir = 'rl';
     state.icons = [];
     iconSel = 0;
+    state.notes = [];
+    if (typeof applyNotes === 'function') applyNotes();
     state.panelTail = 'none';
     state.pageBg = {};
     state.blockOff = {};
@@ -8582,6 +8772,7 @@
       vertical: state.vertical,
       vertDir: state.vertDir,
       icons: state.icons,
+      notes: state.notes || [],
       panelTail: state.panelTail,
       pageBg: state.pageBg,
       blockOff: state.blockOff,
@@ -8718,6 +8909,9 @@
     state.vertDir = s.vertDir === 'lr' ? 'lr' : 'rl';
     $('vertDirBox').style.display = state.vertical ? '' : 'none';
     // 예전 저장본(iconData 한 장)은 배열로 옮겨 살린다
+    state.notes = Array.isArray(s.notes) ? s.notes : [];
+    noteSel = 0;
+    if (typeof loadNoteUI === 'function') { applyNotes(); loadNoteUI(); }
     state.icons = Array.isArray(s.icons) ? s.icons
       : (s.iconData ? [{ data: s.iconData,
           size: parseInt((s.sliders || {}).iconSizeRange, 10) || 96,
@@ -11978,6 +12172,7 @@
       if (down && Math.hypot(ev.clientX - down.x, ev.clientY - down.y) > 4) return;   // 끌었던 거면 무시
       const t = ev.target;
       let tab = 'card', sec = '배경';
+      if (t.closest('.card-note')) return;
       if (t.closest('.card-icon')) { tab = 'card'; sec = '꾸미기'; }
       else if (t.closest('.card-credit') || t.closest('.card-sep')) { tab = 'text'; sec = '출처'; }
       else if (t.closest('#quoteText') || t.closest('#cardTitle')) { tab = 'text'; sec = '발췌 문구'; }
