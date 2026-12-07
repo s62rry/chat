@@ -6884,6 +6884,49 @@
     }
     return out.join('\n');
   }
+  // html-to-image 는 복제할 때 글씨 크기를 일부러 '내림 − 0.1px' 로 줄인다 (22px → 21.9px, 16.6px → 15.9px).
+  // 그러면 줄 끝으로 갈수록 글자가 조금씩 당겨지고, 크기에 소수점이 있으면 줄바꿈까지 달라진다.
+  // 그래서 SVG 로만 받아서 글씨 크기를 화면 값 그대로 되돌린 뒤 직접 캔버스에 그린다.
+  function svgFixFontSizes(url) {
+    const head = 'data:image/svg+xml;charset=utf-8,';
+    if (url.indexOf(head) !== 0) return url;
+    const doc = new DOMParser().parseFromString(decodeURIComponent(url.slice(head.length)), 'image/svg+xml');
+    if (doc.getElementsByTagName('parsererror').length) return url;
+    doc.querySelectorAll('[data-qfs]').forEach(el => {
+      const v = el.getAttribute('data-qfs');
+      el.removeAttribute('data-qfs');
+      if (v && el.style) el.style.setProperty('font-size', v);
+    });
+    return head + encodeURIComponent(new XMLSerializer().serializeToString(doc));
+  }
+  function loadSvgImage(url) {
+    return new Promise((res, rej) => {
+      const img = new Image();
+      img.onload = () => res(img); img.onerror = rej;
+      img.decoding = 'sync';
+      img.src = url;
+    });
+  }
+  async function h2iCanvas(h2i, node, opts, scale, twice) {
+    const els = [node].concat(Array.from(node.querySelectorAll('*')));
+    els.forEach(el => { const fs = getComputedStyle(el).fontSize; if (fs) el.setAttribute('data-qfs', fs); });
+    let url;
+    try { url = await h2i.toSvg(node, opts); }
+    finally { els.forEach(el => el.removeAttribute('data-qfs')); }
+    url = svgFixFontSizes(url);
+    // 크기 계산은 html-to-image 와 똑같이 (테두리 포함)
+    const cs = getComputedStyle(node);
+    const w = node.clientWidth + (parseFloat(cs.borderLeftWidth) || 0) + (parseFloat(cs.borderRightWidth) || 0);
+    const h = node.clientHeight + (parseFloat(cs.borderTopWidth) || 0) + (parseFloat(cs.borderBottomWidth) || 0);
+    const cv = document.createElement('canvas');
+    cv.width = Math.round(w * scale); cv.height = Math.round(h * scale);
+    const ctx = cv.getContext('2d');
+    let img = await loadSvgImage(url);
+    // 사파리는 첫 번째에 그림이 빠지는 일이 있어 한 번 더 그린다
+    if (twice) { ctx.drawImage(img, 0, 0, cv.width, cv.height); await new Promise(r => setTimeout(r, 60)); ctx.clearRect(0, 0, cv.width, cv.height); img = await loadSvgImage(url); }
+    ctx.drawImage(img, 0, 0, cv.width, cv.height);
+    return cv;
+  }
   // node 를 화면 그대로 캔버스로. prep() 은 찍기 직전 화면을 잠깐 바꾸고 되돌리는 함수를 돌려준다.
   async function captureExact(node, scale, prep) {
     const h2i = await loadHtmlToImage();
@@ -6892,9 +6935,7 @@
     const undo = prep ? prep() : null;
     try {
       const opts = { pixelRatio: scale, backgroundColor: null, cacheBust: false, fontEmbedCSS: fontCSS, skipAutoScale: true };
-      let cv = await h2i.toCanvas(node, opts);
-      // 사파리는 첫 번째에 그림이 빠지는 일이 있어 한 번 더 그린다
-      if (/^((?!chrome|android).)*safari/i.test(navigator.userAgent)) cv = await h2i.toCanvas(node, opts);
+      const cv = await h2iCanvas(h2i, node, opts, scale, /^((?!chrome|android).)*safari/i.test(navigator.userAgent));
       if (!cv || !cv.width || !cv.height) throw new Error('empty');
       return cv;
     } finally { if (undo) undo(); }
