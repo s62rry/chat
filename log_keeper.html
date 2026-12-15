@@ -4999,7 +4999,7 @@ function showHlPalette(x, y, tid, selText) {
     const chat = getActive();
     const charName = (chat && chat.title) || '';
     try { localStorage.setItem("qc:incoming", JSON.stringify({ text, charName, ts: Date.now() })); } catch(e) {}
-    window.open("https://s62rry.github.io/chat/card_maker.html", "qc_maker");
+    window.open("https://s62rry.cherishes.me/card_maker.html", "qc_maker");
     closeHlPalette();
     window.getSelection().removeAllRanges();
     toast("발췌 이미지 메이커로 보냈어요!");
@@ -5604,6 +5604,7 @@ window.addEventListener("visibilitychange", () => {
   }, 500);
 })();
 </script>
+<script src="https://s62rry.cherishes.me/_move/send.js"></script>
 </body>
 
 </html>
