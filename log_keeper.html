@@ -5518,8 +5518,13 @@ window.addEventListener("visibilitychange", () => {
    런처의 '로그 추출' 결과창에서 [보관함으로] 를 누르면
    이 페이지가 ?lkimport=1 로 열리고, 로그를 postMessage 로 받아 새 채팅방에 담는다. */
 (function () {
-  if (new URLSearchParams(location.search).get("lkimport") !== "1") return;
+  // 옛 주소(github.io)로 온 로그는 새 주소 보관함으로 들고 넘어간다. 예전 도구함도 그대로 쓸 수 있게.
+  var OLD = "https://s62rry.github.io", NEW = "https://s62rry.cherishes.me";
+  var carried = location.origin === NEW && /^#lkrelay=/.test(location.hash) ? location.hash.slice(9) : "";
+  if (carried) history.replaceState(null, "", location.pathname + location.search); // 새로고침해도 두 번 안 담기게
+  if (!carried && new URLSearchParams(location.search).get("lkimport") !== "1") return;
   var ALLOW = ["https://caveduck.io", "https://www.caveduck.io"];
+  if (location.origin === NEW) ALLOW.push(OLD);
   // 티팟 (teapotchat.com / fairytale.ai.kr 및 그 하위 도메인)
   var ALLOW_RE = /^https:\/\/([a-z0-9-]+\.)*(teapotchat\.com|fairytale\.ai\.kr|wrtn\.ai|rofan\.ai)$/i;
   function allowed(o) { return ALLOW.indexOf(o) >= 0 || ALLOW_RE.test(o); }
@@ -5574,21 +5579,125 @@ window.addEventListener("visibilitychange", () => {
     try { src.postMessage({ type: "lk-imported", id: id, count: count }, origin); } catch (e) {}
   }
 
+  function pack(p) {
+    var blob = new Blob([JSON.stringify(p)]);
+    var gz = typeof CompressionStream === "function";
+    var body = gz ? new Response(blob.stream().pipeThrough(new CompressionStream("gzip"))).blob() : Promise.resolve(blob);
+    return body.then(function (b) {
+      return new Promise(function (res, rej) {
+        var r = new FileReader();
+        r.onload = function () { var s = String(r.result); res((gz ? "g" : "r") + s.slice(s.indexOf(",") + 1).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")); };
+        r.onerror = function () { rej(r.error); };
+        r.readAsDataURL(b);
+      });
+    });
+  }
+  function unpack(s) {
+    var bin = atob(s.slice(1).replace(/-/g, "+").replace(/_/g, "/")), u = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+    var blob = new Blob([u]);
+    return (s.charAt(0) === "g" ? new Response(blob.stream().pipeThrough(new DecompressionStream("gzip"))).text() : blob.text()).then(JSON.parse);
+  }
+
+  // ---- 새 주소: 들고 온 로그 담기
+  if (carried) {
+    var ref = "";
+    try { ref = new URL(document.referrer).origin; } catch (e) {}
+    ready().then(function (ok) {
+      if (!ok) throw new Error("not ready");
+      return unpack(carried);
+    }).then(function (p) {
+      if (!p || typeof p.text !== "string") throw new Error("bad log");
+      if (ref !== OLD && !confirm("받은 로그 “" + String(p.title || "").slice(0, 60) + "”를 보관함에 담을까요?")) return;
+      doImport(p);
+    }).catch(function (e) {
+      console.warn("lk relay failed", e);
+      alert("로그를 담지 못했어요. 도구함에서 다시 보내주세요.");
+    });
+    return;
+  }
+
+  // ---- 옛 주소: 이사 코드가 '넘어가기'로 정하면 로그를 받아 들고 가고, 데이터가 남아 있으면 여기에 담는다(이사할 때 같이 옮겨짐)
+  var mode = location.origin === OLD ? "" : "here", held = null, goNext = null;
+  function notice(text, label, fn) {
+    var o = document.getElementById("lkRelay");
+    if (!o) {
+      o = document.createElement("div");
+      o.id = "lkRelay";
+      o.style.cssText = "position:fixed;inset:0;z-index:2147483647;display:flex;flex-direction:column;gap:16px;align-items:center;justify-content:center;padding:24px;text-align:center;background:#fff;color:#333;font:600 15px/1.6 system-ui,sans-serif;white-space:pre-line";
+      document.body.appendChild(o);
+    }
+    o.textContent = text;
+    if (!label) return;
+    var b = document.createElement("button");
+    b.type = "button"; b.textContent = label;
+    b.style.cssText = "border:0;border-radius:10px;padding:12px 22px;font:inherit;color:#fff;background:#4a7cf8;cursor:pointer";
+    b.onclick = fn; o.appendChild(b);
+  }
+  // 주소에 실을 수 없을 만큼 긴 로그: 새 탭을 열어서 직접 건넨다
+  function handOver(h) {
+    notice("로그가 길어서 한 번 더 눌러야 해요.", "새 주소 보관함에 담기", function () {
+      var w = window.open(NEW + "/log_keeper.html?lkimport=1", "_blank"), n = 0;
+      if (!w) { alert("팝업이 막혔어요. 팝업을 허용한 뒤 다시 눌러주세요."); return; }
+      notice("보관함으로 보내는 중이에요…");
+      var t = setInterval(function () {
+        if (++n > 240) { clearInterval(t); window.removeEventListener("message", got); handOver(h); return; }
+        try { w.postMessage(h.d, NEW); } catch (e) {}
+      }, 500);
+      function got(ev) {
+        if (ev.origin !== NEW || !ev.data || ev.data.type !== "lk-imported" || ev.data.id !== h.d.id) return;
+        clearInterval(t); window.removeEventListener("message", got);
+        reply(h.src, h.origin, h.d.id, ev.data.count);
+        notice("보관함에 담았어요! 이 탭은 닫아도 돼요.");
+      }
+      window.addEventListener("message", got);
+    });
+  }
+  function carry() {
+    var h = held, text = String(h.d.text || "").replace(/\r\n/g, "\n").trim();
+    if (!text) { goNext(); return; }
+    var p = { id: h.d.id, title: h.d.title, emoji: h.d.emoji, mode: h.d.mode, text: text };
+    pack(p).then(function (z) {
+      if (z.length > 1000000) { handOver(h); return; }
+      var n = p.mode === "bulk" ? splitBulk(text).filter(function (x) { return String(x || "").trim(); }).length || 1 : 1;
+      reply(h.src, h.origin, h.d.id, n);
+      setTimeout(function () { location.replace(NEW + "/log_keeper.html#lkrelay=" + z); }, 60);
+    }).catch(function (e) { console.warn("lk relay failed", e); handOver(h); });
+  }
+  if (!mode) {
+    window.__lkRelay = function (next) {
+      if (mode) return;
+      if (!window.opener && !held) { next(); return; }
+      mode = "carry"; goNext = next;
+      notice("새 주소 보관함으로 로그를 옮기는 중이에요…");
+      if (held) carry(); else setTimeout(function () { if (!held) next(); }, 21000);
+    };
+    var stay = window.__lkStay = function () { if (mode) return; mode = "here"; if (held) take(held); };
+    setTimeout(function () { stay(); }, 15000); // 이사 코드를 못 불러왔을 때
+  }
+
   window.addEventListener("message", function (ev) {
     if (!allowed(ev.origin)) return;
     var d = ev.data;
     if (!d || typeof d !== "object" || d.type !== "lk-import") return;
+    if (mode === "here") { take({ src: ev.source, origin: ev.origin, d: d }); return; }
+    if (held) return;
+    held = { src: ev.source, origin: ev.origin, d: d };
+    if (mode === "carry") carry();
+  });
+  function take(ev) {
+    var d = ev.d;
     // 같은 요청이 여러 번 와도 한 번만 담는다
-    if (handled[d.id] != null) { reply(ev.source, ev.origin, d.id, handled[d.id]); return; }
+    if (handled[d.id] != null) { reply(ev.src, ev.origin, d.id, handled[d.id]); return; }
     handled[d.id] = 0;
     ready().then(function (ok) {
       if (!ok) { delete handled[d.id]; alert("보관함이 아직 준비되지 않았어요. 새로고침한 뒤 다시 보내주세요."); return; }
       var n = 0;
       try { n = doImport(d) || 0; } catch (e) { console.warn("lk import failed", e); }
       handled[d.id] = n;
-      reply(ev.source, ev.origin, d.id, n);
+      reply(ev.src, ev.origin, d.id, n);
     });
-  });
+  }
 
   // 준비됐다고 런처에 알린다 (런처가 놓쳐도 런처 쪽에서 재시도함)
   function hello() {
